@@ -29,7 +29,45 @@ jobs:
           if ($declared -ne $tag) { throw "Tag v$tag does not match package.json version $declared." }
 
       - run: npm ci
-      - run: npm run dist
+
+      # With the AZURE_SIGNING_* repository variables set (see docs/SIGNING.md),
+      # electron-builder signs Desktop Overlay.exe with Azure Artifact Signing
+      # (formerly Trusted Signing) so Windows names the publisher. Without
+      # them the build is unsigned, as before. PresentMon.exe keeps Intel's
+      # signature (signExts in package.json).
+      - name: Build
+        shell: pwsh
+        env:
+          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+          AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
+          SIGN_ENDPOINT: ${{ vars.AZURE_SIGNING_ENDPOINT }}
+          SIGN_ACCOUNT: ${{ vars.AZURE_SIGNING_ACCOUNT }}
+          SIGN_PROFILE: ${{ vars.AZURE_SIGNING_PROFILE }}
+          SIGN_PUBLISHER: ${{ vars.AZURE_SIGNING_PUBLISHER }}
+        run: |
+          $extra = @()
+          if ($env:SIGN_ACCOUNT) {
+            $extra = @(
+              "-c.win.azureSignOptions.publisherName=$env:SIGN_PUBLISHER",
+              "-c.win.azureSignOptions.endpoint=$env:SIGN_ENDPOINT",
+              "-c.win.azureSignOptions.codeSigningAccountName=$env:SIGN_ACCOUNT",
+              "-c.win.azureSignOptions.certificateProfileName=$env:SIGN_PROFILE"
+            )
+          } else {
+            Write-Host '::notice::AZURE_SIGNING_ACCOUNT is not set; building unsigned.'
+          }
+          npm run dist -- @extra
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Check signature
+        if: vars.AZURE_SIGNING_ACCOUNT != ''
+        shell: pwsh
+        run: |
+          $exe = Get-ChildItem 'dist/win-unpacked/Desktop Overlay.exe'
+          $sig = Get-AuthenticodeSignature $exe.FullName
+          if ($sig.Status -ne 'Valid') { throw "Desktop Overlay.exe is not validly signed: $($sig.Status) $($sig.StatusMessage)" }
+          Write-Host "Signed by $($sig.SignerCertificate.Subject)"
 
       - uses: softprops/action-gh-release@v2
         with:
